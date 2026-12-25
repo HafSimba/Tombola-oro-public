@@ -1,0 +1,6 @@
+.env*
+.git
+.next
+tests
+scripts
+*.tsbuildinfo
