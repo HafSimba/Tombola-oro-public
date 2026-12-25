@@ -1,4 +1,4 @@
-import { get, put, BlobPreconditionFailedError } from "@vercel/blob";
+import { get, put, head, BlobPreconditionFailedError } from "@vercel/blob";
 import {
   Action,
   apply,
@@ -32,6 +32,8 @@ async function load(code: string, read: boolean) {
           const b = await get(path(code), {
             access: "private",
             useCache: false,
+            // Compressed responses may carry a weak ETag that cannot be used for If-Match.
+            headers: { "accept-encoding": "identity" },
             ifNoneMatch: last?.tag,
           });
           if (!b) return null;
@@ -42,6 +44,12 @@ async function load(code: string, read: boolean) {
                   room: (await new Response(b.stream).json()) as Room,
                   tag: b.blob.etag,
                 };
+          if (v.tag.startsWith("W/")) {
+            const metadata = await head(path(code));
+            if (v.tag.slice(2) !== metadata.etag)
+              throw new Error("Versione cambiata durante la lettura");
+            v.tag = metadata.etag;
+          }
           save(v);
           return v;
         } finally {

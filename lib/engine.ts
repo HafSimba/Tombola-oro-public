@@ -80,10 +80,12 @@ export function strip(): Card[] {
   });
 }
 function deal(r: Room) {
-  let pool: Card[] = [];
   const seen = new Set<string>();
   r.hands = {};
-  for (const p of r.players)
+  // Each family member draws from a separate strip so a number can help
+  // several people at once even when only two people are playing.
+  for (const p of r.players) {
+    let pool: Card[] = [];
     r.hands[p.id] = range(p.qty).map(() => {
       for (;;) {
         if (!pool.length) pool = strip();
@@ -95,6 +97,7 @@ function deal(r: Room) {
         }
       }
     });
+  }
 }
 export function hit(r: Room, id: string) {
   const idx = r.awards.length,
@@ -112,7 +115,7 @@ export function hit(r: Room, id: string) {
   }
   return null;
 }
-const eligible = (r: Room) => r.players.filter((p) => hit(r, p.id));
+const eligible = (r: Room) => r.players.filter((p) => !p.left && hit(r, p.id));
 function award(r: Room, id: string, now: number, auto = false) {
   const h = hit(r, id);
   check(h, "Combinazione non valida.");
@@ -255,6 +258,10 @@ export function apply(r: Room, a: Action, now: number) {
     case "leave":
       if (lobby) remove(r, id);
       else {
+        check(
+          !r.deadline || !hit(r, id) || eligible(r).length > 1,
+          "Attendi la conclusione del premio.",
+        );
         p.left = true;
         p.vote = "";
         if (bank) r.cashier = "";

@@ -124,3 +124,20 @@ test("Partite complete con 2–30 giocatori, 1–6 cartelle, timeout e premi sim
     assert.equal(r.awards.length, 0);
   }
 });
+test("Un solo vincitore quando due giocatori hanno lo stesso ambo", () => {
+  const { act, r } = table(2, 1);
+  for (let i = 0; i < 2; i++) act(i, "vote", { id: r.players[0].id });
+  for (let i = 0; i < 2; i++)
+    act(i, "ready", { qty: 1, turn: 2, price: 10, ready: true });
+  act(0, "start");
+  r.hands[r.players[0].id][0][0] = [7, 0, 21, 0, 42, 0, 62, 0, 88];
+  r.hands[r.players[1].id][0][0] = [0, 12, 0, 0, 42, 54, 0, 74, 90];
+  r.draws = [7, 12, 42];
+  r.open = 15000;
+  r.deadline = 27000;
+  assert.ok(r.players.every((p) => hit(r, p.id)));
+  act(1, "claim", {}, 15001);
+  assert.throws(() => act(0, "claim", {}, 15001));
+  assert.equal(r.awards.length, 1);
+  assert.equal(r.awards[0].name, "P1");
+});
