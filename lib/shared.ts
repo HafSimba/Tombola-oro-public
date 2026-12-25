@@ -1,3 +1,4 @@
+import type { Account } from "./accounts";
 export const prizes = ["Ambo", "Terno", "Quaterna", "Cinquina", "Tombola"];
 export const shares = [10, 15, 20, 25, 30];
 export type Card = number[][];
@@ -7,6 +8,7 @@ export type Player = {
   vote: string;
   qty: number;
   ready: boolean;
+  useCredit: boolean;
   left: boolean;
 };
 export type Award = {
@@ -24,6 +26,12 @@ export type State = {
   cashier: string;
   owner: string;
   price: number;
+  payouts: number[];
+  configVersion: number;
+  configured: boolean;
+  accounts: Record<string, Account>;
+  closed: boolean;
+  legacy?: boolean;
   round: number;
   draws: number[];
   awards: Award[];

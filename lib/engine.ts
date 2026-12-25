@@ -1,3 +1,4 @@
+import { cardCount, startAccounts, validSplit } from "./accounts";
 import {
   type Card,
   type Player,
@@ -17,6 +18,9 @@ export type Action = {
   name?: string;
   qty?: number;
   price?: number;
+  payouts?: number[];
+  configVersion?: number;
+  useCredit?: boolean;
   id?: string;
   turn?: number;
   round?: number;
@@ -119,6 +123,7 @@ const eligible = (r: Room) => r.players.filter((p) => !p.left && hit(r, p.id));
 function award(r: Room, id: string, now: number, auto = false) {
   const h = hit(r, id);
   check(h, "Combinazione non valida.");
+  if (!r.legacy) r.accounts[id].won += r.payouts[r.awards.length];
   r.awards.push({
     ...h,
     id,
@@ -130,7 +135,17 @@ function award(r: Room, id: string, now: number, auto = false) {
   if (r.awards.length === 5) r.phase = "finished";
 }
 function resetReady(r: Room) {
-  for (const p of r.players) p.ready = false;
+  for (const p of r.players) {
+    p.ready = false;
+    p.useCredit = false;
+  }
+}
+function invalidate(r: Room) {
+  resetReady(r);
+  if (r.phase === "lobby") {
+    r.configured = false;
+    r.configVersion++;
+  }
 }
 function resetVote(r: Room) {
   r.voteEnd = 0;
@@ -160,6 +175,22 @@ function ballot(r: Room, now: number) {
   resetVote(r);
 }
 export function tick(r: Room, now: number) {
+  // Existing rounds were agreed in virtual tokens. Do not book them as debts.
+  if (!r.accounts) {
+    Object.assign(r, {
+      accounts: {},
+      closed: false,
+      configVersion: 0,
+      configured: false,
+      payouts: [],
+      legacy: r.phase !== "lobby",
+    });
+    if (r.phase === "lobby") {
+      r.price = 100;
+      invalidate(r);
+    }
+    return true;
+  }
   if (r.deadline && now >= r.deadline) {
     const a = eligible(r);
     award(r, a[rnd(a.length)].id, now, true);
@@ -188,7 +219,10 @@ function add(r: Room, a: Action) {
     "Inserisci un nome valido, massimo 18 caratteri.",
   );
   check(
-    !r.players.some((p) => p.name.toLowerCase() === name.toLowerCase()),
+    !r.players.some((p) => p.name.toLowerCase() === name.toLowerCase()) &&
+      !Object.values(r.accounts).some(
+        (a) => a.name.toLowerCase() === name.toLowerCase(),
+      ),
     "Nome già in uso, scegline un altro.",
   );
   const id = crypto.randomUUID();
@@ -198,10 +232,11 @@ function add(r: Room, a: Action) {
     qty: qty(a.qty),
     vote: "",
     ready: false,
+    useCredit: false,
     left: false,
   });
   r.secrets[a.token] = id;
-  resetReady(r);
+  invalidate(r);
   if (!r.owner) r.owner = id;
 }
 export function create(a: Action, now: number): Room {
@@ -211,7 +246,12 @@ export function create(a: Action, now: number): Room {
     seq: 0,
     round: 1,
     cashier: "",
-    price: 10,
+    price: 100,
+    payouts: [],
+    configVersion: 0,
+    configured: false,
+    accounts: {},
+    closed: false,
     players: [],
     owner: "",
     draws: [],
@@ -237,13 +277,14 @@ function remove(r: Room, id: string) {
     if (r.secrets[token] === id) delete r.secrets[token];
   if (r.owner === id) r.owner = r.players[0]?.id || "";
   if (r.cashier === id) r.cashier = "";
-  resetReady(r);
+  invalidate(r);
   resetVote(r);
 }
 export function apply(r: Room, a: Action, now: number) {
   const id = r.secrets[a.token],
     p = r.players.find((p) => p.id === id),
     bank = r.cashier === id;
+  check(!r.closed, "Sessione conclusa.");
   if (a.op === "join" && !p) {
     add(r, a);
     return;
@@ -289,7 +330,7 @@ export function apply(r: Room, a: Action, now: number) {
       );
       r.cashier = "";
       resetVote(r);
-      resetReady(r);
+      invalidate(r);
       break;
     case "vote":
       check(
@@ -306,41 +347,61 @@ export function apply(r: Room, a: Action, now: number) {
       break;
     case "qty":
       check(lobby, "Partita già iniziata.");
-      p.qty = qty(a.qty);
-      resetReady(r);
+      if (p.qty !== qty(a.qty)) {
+        p.qty = a.qty!;
+        invalidate(r);
+      }
       break;
-    case "price":
+    case "configure": {
       check(
-        lobby &&
-          bank &&
-          Number.isInteger(a.price) &&
-          a.price! >= 1 &&
-          a.price! <= 999,
-        "Costo non valido.",
+        lobby && bank,
+        "Solo il cassiere può impostare i premi prima del via.",
       );
-      r.price = a.price!;
+      check(
+        a.configVersion === r.configVersion,
+        "La sala è cambiata. Verifica di nuovo i premi.",
+      );
+      const price = a.price;
+      check(
+        price && Number.isSafeInteger(price) && price >= 1 && price <= 99999,
+        "Prezzo non valido.",
+      );
+      check(
+        validSplit(a.payouts, cardCount(r) * price),
+        "Ripartisci l’intero montepremi tra i cinque premi.",
+      );
+      r.payouts = [...a.payouts];
+      r.price = price;
+      r.configured = true;
+      r.configVersion++;
       resetReady(r);
       break;
+    }
     case "ready":
       check(
         lobby &&
           r.cashier &&
-          a.price === r.price &&
-          a.qty === p.qty &&
-          a.turn === r.players.reduce((n, q) => n + q.qty, 0),
-        "Controlla il totale e conferma di nuovo.",
+          r.configured &&
+          a.configVersion === r.configVersion &&
+          a.qty === p.qty,
+        "Controlla il costo e i premi aggiornati e conferma di nuovo.",
       );
-      p.ready = !!a.ready;
+      p.ready = a.ready === true;
+      p.useCredit = p.ready && a.useCredit === true;
       break;
     case "start":
       check(
         lobby &&
           bank &&
+          r.configured &&
+          a.configVersion === r.configVersion &&
+          validSplit(r.payouts, cardCount(r) * r.price) &&
           r.players.length >= 2 &&
           r.players.every((p) => p.ready),
         "Attendi che tutti siano pronti.",
       );
       deal(r);
+      startAccounts(r);
       r.phase = "play";
       r.beat = now;
       break;
@@ -385,10 +446,22 @@ export function apply(r: Room, a: Action, now: number) {
       );
       award(r, id, now);
       break;
+    case "close":
+      check(
+        (bank || r.owner === id) &&
+          Object.keys(r.accounts).length > 0 &&
+          r.phase !== "play",
+        "Solo il cassiere o il creatore può chiudere tra due partite.",
+      );
+      r.closed = true;
+      r.voteEnd = 0;
+      break;
     case "again":
       check(r.phase === "finished", "Partita ancora in corso.");
       for (const q of r.players) if (q.left) remove(r, q.id);
       r.round++;
+      if (r.legacy) r.price = 100;
+      r.legacy = false;
       r.phase = "lobby";
       r.hands = {};
       r.draws = [];
@@ -396,7 +469,7 @@ export function apply(r: Room, a: Action, now: number) {
       r.cashier = "";
       r.reveal = r.won = r.beat = 0;
       resetVote(r);
-      resetReady(r);
+      invalidate(r);
       break;
     default:
       throw new Invalid("Comando sconosciuto.");
@@ -409,6 +482,7 @@ export function view(room: Room, token: string): View {
   return {
     ...r,
     me,
+    accounts: me ? r.accounts : {},
     cards: hands[me] || [],
     eligible: !!h,
     hit: h?.numbers || [],

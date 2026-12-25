@@ -16,7 +16,7 @@ import {
   X,
   Trophy,
   LogOut,
-  Coins,
+  Wallet,
   RotateCw,
   Pause,
   Play,
@@ -32,7 +32,9 @@ import {
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { motion } from "framer-motion";
-import { View, prizes, shares, pot, money, codePattern } from "../lib/shared";
+import { Terms, Accounts, prizeLabel } from "./finance";
+import { credit, points, euro } from "../lib/accounts";
+import { View, prizes, pot, codePattern } from "../lib/shared";
 import type { Action } from "../lib/engine";
 import { smorfia } from "../lib/smorfia";
 function Step({
@@ -96,7 +98,7 @@ function Prizes({ r }: { r?: View }) {
               {won && <small>{won.numbers.join(" · ")}</small>}
             </div>
             <strong>
-              {r ? money((pot(r) * shares[i]) / 100) : shares[i] + "%"}
+              {r && (r.legacy || r.configured) ? prizeLabel(r, i) : null}
             </strong>
           </div>
         );
@@ -169,7 +171,6 @@ export default function Game() {
     [name, rename] = useState(""),
     [qty, quantity] = useState(1),
     [index, select] = useState(0),
-    [price, cost] = useState(10),
     [now, time] = useState(0),
     [resume, back] = useState("");
   const ref = useRef<View | null>(null),
@@ -183,7 +184,7 @@ export default function Game() {
     cashier = r?.players.find((p) => p.id === r.cashier);
   const spinning = !!r && r.reveal > now,
     open = !!r && !!r.open && now >= r.open && now < r.deadline;
-  const won = !!r && r.won > 0 && now - r.won < 2550,
+  const won = !!r && !r.closed && r.won > 0 && now - r.won < 2550,
     award = r?.awards.at(-1),
     pi = r?.awards.length || 0,
     last = r?.draws.at(-1);
@@ -206,7 +207,11 @@ export default function Game() {
   function accept(v: View) {
     const old = ref.current;
     if (old && old.code === v.code && old.seq >= v.seq) return;
-    if (old?.phase !== v.phase || old.round !== v.round) {
+    if (
+      old?.phase !== v.phase ||
+      old.round !== v.round ||
+      old.closed !== v.closed
+    ) {
       select(0);
       show("");
       window.scrollTo(0, 0);
@@ -220,6 +225,7 @@ export default function Game() {
       show("");
     }
     if (
+      !v.closed &&
       old?.won !== v.won &&
       v.won > Date.now() + offset.current - 2500 &&
       v.won
@@ -227,7 +233,7 @@ export default function Game() {
       cue("win");
       show("");
     }
-    if (v.price !== old?.price) cost(v.price);
+
     ref.current = v;
     setRoom(v);
     change(v.code);
@@ -257,6 +263,7 @@ export default function Game() {
           code: c,
           token: key,
           round: cur?.round,
+          configVersion: cur?.configVersion,
           turn: cur?.draws.length,
           seq: cur?.seq,
           ...data,
@@ -272,6 +279,10 @@ export default function Game() {
         offset.current = j.now - Date.now() + Math.min(delay / 2, 125);
       time(Date.now() + offset.current);
       if (j.error) {
+        if (op === "beat" && res.status === 400) {
+          await send("sync");
+          return;
+        }
         if (res.status === 404) {
           delete localStorage.lastRoom;
           home();
@@ -289,7 +300,7 @@ export default function Game() {
       }
       if (op === "create") localStorage["id-" + j.state.code] = key;
       if (j.state) {
-        if (op === "lookup" && !j.state.me) {
+        if (op === "lookup" && !j.state.me && !j.state.closed) {
           setScreen(j.state.phase === "lobby" ? "join" : "spectate");
           return;
         }
@@ -325,7 +336,7 @@ export default function Game() {
     }
   }, []);
   useEffect(() => {
-    if (!r) return;
+    if (!r || r.closed) return;
     let stop = false,
       running = false,
       handle = 0;
@@ -360,7 +371,7 @@ export default function Game() {
       clearInterval(clock);
       document.removeEventListener("visibilitychange", sync);
     };
-  }, [r?.code]);
+  }, [r?.code, r?.closed]);
   useEffect(() => {
     if (open && r?.eligible) {
       show("");
@@ -377,8 +388,7 @@ export default function Game() {
     return () => window.removeEventListener("keydown", esc);
   }, []);
   const link = r ? location.origin + "/?t=" + r.code : "";
-  const costChanged = bank && r?.price !== price;
-  const ready = r?.players.every((p) => p.ready) && r.players.length > 1;
+
   const isHome = !r && screen === "home",
     isLobby = r?.phase === "lobby",
     isEnd = r?.phase === "finished";
@@ -483,7 +493,7 @@ export default function Game() {
         <p>
           {r.players.length < 2 && isLobby
             ? "Invita almeno un’altra persona per votare."
-            : "Un voto a testa. Il cassiere decide il prezzo e gira la ruota."}
+            : "Un voto a testa. Il cassiere stabilisce prezzo e premi e gira la ruota."}
         </p>
       )}
       {list}
@@ -499,10 +509,38 @@ export default function Game() {
         Cambia cassiere offline
       </button>
     );
+  const account = r?.accounts[r.me];
+  const wallet = r && self && !r.legacy && (
+    <button className="row walletLink" onClick={() => show("wallet")}>
+      <Wallet />
+      <b className="grow">Portafoglio</b>
+      <strong>{points(account ? credit(account) : 0)}</strong>
+      <ChevronRight />
+    </button>
+  );
+  const closeSession = r &&
+    self &&
+    (bank || r.owner === r.me) &&
+    Object.keys(r.accounts).length > 0 && (
+      <button
+        className="outline"
+        disabled={busy}
+        onClick={() => {
+          if (
+            confirm(
+              "Chiudere la sessione per tutti? I conti resteranno consultabili ma non potrete fare altre rivincite.",
+            )
+          )
+            void send("close");
+        }}
+      >
+        Chiudi sessione e fai i conti
+      </button>
+    );
   const draws = r?.draws.slice(0, spinning ? -1 : undefined) || [],
     card = r?.cards[index];
   function move(d: number) {
-    if (r) select((index + d + r.cards.length) % r.cards.length);
+    if (r?.cards.length) select((index + d + r.cards.length) % r.cards.length);
   }
   return (
     <main className={isHome ? "landing" : ""}>
@@ -639,7 +677,19 @@ export default function Game() {
               <WifiOff /> Riconnessione in corso…
             </div>
           )}
-          {isLobby ? (
+          {r.closed ? (
+            <section>
+              <h2>Sessione conclusa</h2>
+              {r.me ? (
+                <Accounts r={r} toast={toast} />
+              ) : (
+                <p>I conti sono riservati ai giocatori.</p>
+              )}
+              <button className="text" onClick={home}>
+                Torna alla home
+              </button>
+            </section>
+          ) : isLobby ? (
             <>
               <div className="center">
                 <h2>Sala d’attesa</h2>
@@ -663,6 +713,7 @@ export default function Game() {
                 </section>
               )}
               {replace}
+              {wallet}
               {!cashier && election}
               {self && (
                 <section>
@@ -671,84 +722,40 @@ export default function Game() {
                     <Step n={self.qty} set={(qty) => send("qty", { qty })} />
                   </div>
                   {cashier && (
-                    <>
-                      <div className="row">
-                        <b>Gettoni per cartella</b>
-                        {bank ? (
-                          <Step n={price} max={999} set={cost} />
-                        ) : (
-                          <strong>{r.price}</strong>
-                        )}
-                      </div>
-                      {costChanged && (
-                        <button
-                          className="outline"
-                          onClick={() => send("price", { price })}
-                        >
-                          Conferma costo · {price}
-                        </button>
-                      )}
-                      <div className="row">
-                        <span>Il tuo totale</span>
-                        <strong>{self.qty * r.price} gettoni</strong>
-                      </div>
-                      <button
-                        className="row line"
-                        onClick={() => show("prizes")}
-                      >
-                        <Coins />
-                        Montepremi <b className="grow">{pot(r)}</b>
-                        <ChevronRight />
-                      </button>
-                      <button
-                        className={self.ready ? "outline" : "gold"}
-                        disabled={busy || costChanged}
-                        onClick={() =>
-                          send("ready", {
-                            ready: !self.ready,
-                            qty: self.qty,
-                            price: r.price,
-                            turn: pot(r) / r.price,
-                          })
-                        }
-                      >
-                        <Check />
-                        {self.ready ? "Pronto · Annulla" : "Sono pronto"}
-                      </button>
-                      {bank ? (
-                        <button
-                          className="red"
-                          disabled={!ready || busy || costChanged}
-                          onClick={() => send("start")}
-                        >
-                          <Play />
-                          Inizia partita
-                        </button>
-                      ) : (
-                        <p className="center">
-                          {cashier.name} avvierà la partita.
-                        </p>
-                      )}
-                    </>
+                    <Terms
+                      key={r.configVersion}
+                      r={r}
+                      player={self}
+                      busy={busy}
+                      send={send}
+                    />
                   )}
                 </section>
               )}
               {cashier && election}
+              {closeSession}
             </>
           ) : isEnd ? (
             <section className="center">
               <Trophy className="big" />
               <h2>Tombola!</h2>
               <h3>
-                {award?.name} vince {money(pot(r) * 0.3)} gettoni
+                {award?.name} vince {prizeLabel(r, 4)}
               </h3>
               <Prizes r={r} />
+              {wallet}
+              {self && !r.legacy && (
+                <button className="text" onClick={() => show("wallet")}>
+                  Vedi chi paga chi
+                </button>
+              )}
               {self && (
                 <button className="gold" onClick={() => send("again")}>
                   <RotateCw />
                   Rivincita
                 </button>
               )}
+              {closeSession}
               <button className="text" onClick={home}>
                 Torna alla home
               </button>
@@ -759,8 +766,7 @@ export default function Game() {
               {!cashier && election}
               <button className="jackpot" onClick={() => show("prizes")}>
                 <Trophy />
-                {prizes[pi]}{" "}
-                <strong>{money((pot(r) * shares[pi]) / 100)} gettoni</strong>
+                {prizes[pi]} <strong>{prizeLabel(r, pi)}</strong>
                 <ChevronRight />
               </button>
               <div className="wheel">
@@ -907,6 +913,7 @@ export default function Game() {
                   Sala
                 </button>
               </nav>
+              {wallet}
             </>
           )}
           {won && award && (
@@ -924,8 +931,7 @@ export default function Game() {
                 <Trophy className="big" />
                 <h2>{prizes[pi - 1]}!</h2>
                 <h3>
-                  {award.name} · {money((pot(r) * shares[pi - 1]) / 100)}{" "}
-                  gettoni
+                  {award.name} · {prizeLabel(r, pi - 1)}
                 </h3>
                 <p>{award.numbers.join(" · ")}</p>
                 {award.auto && <small>Premio automatico</small>}
@@ -951,6 +957,7 @@ export default function Game() {
                     invite: "Invita al tavolo",
                     settings: "Impostazioni",
                     prizes: "Montepremi",
+                    wallet: "Portafoglio",
                     board: "Tabellone",
                     players: "Al tavolo",
                   }[modal]
@@ -966,8 +973,10 @@ export default function Game() {
                 <p>
                   Entrate in 2–30 con un nome e da 1 a 6 cartelle. Votate il
                   cassiere. In caso di parità si va al ballottaggio, poi al
-                  sorteggio. Il cassiere gioca e decide il costo in gettoni
-                  virtuali, senza denaro reale.
+                  sorteggio. Prima di ogni partita il cassiere conferma il
+                  prezzo per cartella e distribuisce tutti i punti tra i cinque
+                  premi. Se cambiano le cartelle, il prezzo o i premi, tutti
+                  devono confermare di nuovo.
                 </p>
                 <h3>2. Segui la ruota</h3>
                 <p>
@@ -982,10 +991,18 @@ export default function Game() {
                   incidere. Se nessuno preme, il premio va all’unico avente
                   diritto o viene sorteggiato tra i giocatori idonei.
                 </p>
-                <Prizes />
+                <Prizes r={r ?? undefined} />
                 <p>
                   Si gioca in ordine, una volta per premio. Puoi vincere più
                   volte sulla stessa riga. La tombola chiude la partita.
+                </p>
+                <h3>4. Portafoglio e conti</h3>
+                <p>
+                  100 punti valgono 1 €. Alla rivincita puoi usare le vincite
+                  per le nuove cartelle. Al termine della sessione il cassiere o
+                  il creatore chiude i conti. Il gioco indica chi paga chi,
+                  senza effettuare pagamenti. Copia il riepilogo prima che la
+                  sala scada dopo 24 ore di inattività.
                 </p>
               </>
             )}
@@ -1044,7 +1061,7 @@ export default function Game() {
                 <button className="outline" onClick={home}>
                   Torna alla home
                 </button>
-                {self && !isEnd && (
+                {self && !isEnd && !r?.closed && (
                   <button
                     className="text"
                     onClick={() => {
@@ -1058,9 +1075,16 @@ export default function Game() {
                 )}
               </>
             )}
+            {modal === "wallet" && r && self && (
+              <Accounts r={r} toast={toast} />
+            )}
             {modal === "prizes" && r && (
               <>
-                <h3>{pot(r)} gettoni virtuali</h3>
+                <h3>
+                  {r.legacy
+                    ? pot(r) + " gettoni virtuali"
+                    : points(pot(r)) + " · " + euro(pot(r))}
+                </h3>
                 <Prizes r={r} />
               </>
             )}
